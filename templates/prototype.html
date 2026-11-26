@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>BRD Studio</title>
+<!-- Relative paths so this page works both at /prototype (Flask) and opened directly from disk. -->
+<link rel="stylesheet" href="../static/style.css">
+<link rel="stylesheet" href="../static/prototype.css">
+</head>
+<body class="chat-body">
+<h1 class="sr-only">BRD Creation Platform — AI chat prototype</h1>
+
+<header class="topbar" id="topbar">
+  <div class="topbar-left">
+    <div class="topbar-logo">
+      <img src="https://kpmg.com/content/dam/kpmgsites/in/images/2025/11/kpmg-logo.jpg" alt="KPMG" class="topbar-kpmg-img"/>
+    </div>
+    <span class="topbar-divider" aria-hidden="true"></span>
+    <span class="topbar-product">BRD Creation Platform</span>
+  </div>
+  <div class="topbar-right">
+    <button class="btn small topbar-btn danger" id="proto-reset" title="Start a new conversation">↺ New chat</button>
+  </div>
+</header>
+
+<div class="proto-shell">
+
+<!-- LEFT SIDEBAR: switches between the three workspace views -->
+<nav class="side" id="side" aria-label="Workspace">
+  <div class="side-label">Workspace</div>
+  <button class="side-item active" data-view="chat" aria-current="page">
+    <span class="side-ic" aria-hidden="true">💬</span>
+    <span class="side-txt"><b>BRD Chat</b><small>Create a BRD with the assistant</small></span>
+  </button>
+  <button class="side-item" data-view="plan">
+    <span class="side-ic" aria-hidden="true">🛠</span>
+    <span class="side-txt"><b>Build plan</b><small>Plan and chat about the build</small></span>
+    <span class="side-badge new-badge">NEW</span>
+  </button>
+  <button class="side-item" data-view="history">
+    <span class="side-ic" aria-hidden="true">🕘</span>
+    <span class="side-txt"><b>History</b><small>All chats and files</small></span>
+    <span class="side-badge" id="hist-count" hidden></span>
+  </button>
+  <div class="side-foot">Prototype · runs in your browser, nothing is uploaded.</div>
+</nav>
+
+<div class="side-main">
+
+<!-- VIEW 1: BRD chat -->
+<section class="view" id="view-chat">
+
+<!-- Live document bar: appears once a BRD has been drafted -->
+<div class="doc-bar" id="doc-bar" hidden></div>
+
+<main class="chat-wrap" id="chat-wrap">
+  <div class="chat" id="chat" aria-live="polite"></div>
+</main>
+
+<footer class="composer-wrap" id="drop-zone">
+  <div class="composer">
+    <div class="composer-attach" id="attach-slot"></div>
+    <textarea id="msg" rows="1" placeholder="Describe your project, attach an RFP, or tell me what to change…" aria-label="Message"></textarea>
+    <div class="composer-row">
+      <div class="composer-tools">
+        <button class="tool-btn" id="attach" title="Attach an RFP or notes" aria-label="Attach file">📎</button>
+        <input type="file" id="file-input" hidden accept=".docx,.pdf,.xlsx,.txt,.doc">
+        <button class="tool-btn" id="dictate" title="Dictate" aria-label="Dictate">🎤</button>
+        <label class="domain-pick">Domain
+          <select id="domain"></select>
+        </label>
+      </div>
+      <button class="btn primary send-btn" id="send" aria-label="Send">Send ➤</button>
+    </div>
+  </div>
+</footer>
+</section>
+
+<!-- VIEW 2: history of every conversation, with all the files created in it -->
+<section class="view" id="view-history" hidden>
+  <div class="page">
+    <header class="view-head">
+      <div>
+        <h2>History</h2>
+        <p>Every conversation (BRD chat and build plan chat) with all the files created in it. View a chat, continue it,
+           or download the chat and its files again. Stored in this browser only.</p>
+      </div>
+      <button class="btn small danger" id="hist-clear" hidden>Clear all</button>
+    </header>
+    <div id="hist-list"></div>
+  </div>
+</section>
+
+<!-- VIEW 3: build plan. Launcher until a plan exists, then the plan and its own chat. -->
+<section class="view" id="view-plan" hidden>
+
+  <div id="plan-work" hidden>
+    <div class="doc-bar plan-bar" id="plan-bar"></div>
+    <main class="chat-wrap">
+      <div class="chat" id="plan-chat" aria-live="polite"></div>
+    </main>
+    <footer class="composer-wrap">
+      <div class="composer">
+        <textarea id="plan-msg" rows="1" placeholder="Ask about the plan or change it, e.g. “use AWS instead” or “how many people do we need?”" aria-label="Message about the build plan"></textarea>
+        <div class="composer-row">
+          <div class="composer-tools"><span class="plan-hint">🛠 Build plan assistant</span></div>
+          <button class="btn primary send-btn" id="plan-send" aria-label="Send">Send ➤</button>
+        </div>
+      </div>
+    </footer>
+  </div>
+
+  <div class="page" id="plan-launch">
+    <header class="view-head">
+      <div>
+        <h2>Build plan</h2>
+        <p>Plan how to build an application: phases, what's needed, tech stack, architecture and a clickable prototype.
+           Start from a BRD you already have, or describe the project. The plan and its chat open on this page.</p>
+      </div>
+      <button class="btn small" id="plan-back" hidden>← Back to current plan</button>
+    </header>
+
+    <div class="plan-opts">
+      <div class="plan-opt">
+        <h3><span aria-hidden="true">📚</span> Reuse a BRD</h3>
+        <p>BRDs you created in BRD Chat are saved here automatically.</p>
+        <div id="brd-lib"></div>
+      </div>
+
+      <div class="plan-opt">
+        <h3><span aria-hidden="true">📄</span> Upload a BRD</h3>
+        <p>Use a BRD, RFP or notes file you already have.</p>
+        <label class="btn plan-upload">Choose file…
+          <input type="file" id="plan-file" hidden accept=".docx,.doc,.pdf,.txt,.xlsx">
+        </label>
+        <small class="plan-note">Prototype: the file name is used and the sample content is drafted. With Azure OpenAI the file text would be read.</small>
+      </div>
+
+      <form class="plan-opt" id="plan-describe">
+        <h3><span aria-hidden="true">✏️</span> Describe the project</h3>
+        <p>A few lines are enough. A BRD is drafted first, then the build plan.</p>
+        <textarea id="plan-brief" rows="4" placeholder="e.g. A retail chain with 40 stores needs smart inventory management with barcode scanning, reorder alerts and a manager dashboard."></textarea>
+        <div class="plan-row">
+          <button class="btn primary" type="submit">🛠 Create BRD &amp; build plan</button>
+          <button class="btn" type="button" id="plan-sample">Use a sample</button>
+        </div>
+      </form>
+    </div>
+  </div>
+</section>
+
+</div><!-- /.side-main -->
+</div><!-- /.proto-shell -->
+
+<!-- build plan scripts first: prototype.js uses BP while booting -->
+<script src="../static/buildplan.js"></script>
+<script src="../static/buildplan_ask.js"></script>
+<script src="../static/prototype.js"></script>
+</body>
+</html>

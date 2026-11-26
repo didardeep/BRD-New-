@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.pyo
+outputs/
+uploads/
+projects/
+*.db
+*.sqlite3
+.env
+defaults.json
+
+# local-only
+ssl/
+*.pem
+nul
+.pytest_cache/
