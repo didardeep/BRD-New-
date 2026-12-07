@@ -410,3 +410,13 @@ body.xp-open{ overflow:hidden; }
 .hist-open:hover{ background:#F3F6FB; }
 .hist-open:hover .hist-main b{ color:var(--kpmg); text-decoration:underline; }
 .hist-open:focus-visible{ outline:2px solid var(--kpmg-medium); outline-offset:-2px; }
+
+/* BMad agents output in the chat */
+.bmad-docs{margin:8px 0}
+.bmad-doc{border:1px solid #DDE3EE;border-radius:8px;margin:6px 0;background:#fff}
+.bmad-doc summary{cursor:pointer;padding:8px 12px;font-size:13.5px}
+.bmad-doc[open] summary{border-bottom:1px solid #DDE3EE}
+.bmad-body{padding:6px 14px 10px;font-size:13.5px;max-height:480px;overflow:auto}
+.bmad-body h4{color:#00338D;margin:12px 0 4px}
+.bmad-body table{border-collapse:collapse;width:100%}
+.bmad-body td{border:1px solid #DDE3EE;padding:4px 6px;vertical-align:top}

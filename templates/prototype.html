@@ -65,7 +65,7 @@
     <div class="composer-row">
       <div class="composer-tools">
         <button class="tool-btn" id="attach" title="Attach an RFP or notes" aria-label="Attach file">📎</button>
-        <input type="file" id="file-input" hidden accept=".docx,.pdf,.xlsx,.txt,.doc">
+        <input type="file" id="file-input" hidden accept=".docx,.pdf,.xlsx,.xlsm,.txt,.md">
         <button class="tool-btn" id="dictate" title="Dictate" aria-label="Dictate">🎤</button>
         <label class="domain-pick">Domain
           <select id="domain"></select>
@@ -132,7 +132,7 @@
         <h3><span aria-hidden="true">📄</span> Upload a BRD</h3>
         <p>Use a BRD, RFP or notes file you already have.</p>
         <label class="btn plan-upload">Choose file…
-          <input type="file" id="plan-file" hidden accept=".docx,.doc,.pdf,.txt,.xlsx">
+          <input type="file" id="plan-file" hidden accept=".docx,.pdf,.xlsx,.xlsm,.txt,.md">
         </label>
         <small class="plan-note">Prototype: the file name is used and the sample content is drafted. With Azure OpenAI the file text would be read.</small>
       </div>

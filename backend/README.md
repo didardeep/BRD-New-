@@ -68,8 +68,25 @@ uvicorn app.main:app --reload --port 8000
 ```
 
 - API docs: http://127.0.0.1:8000/docs
-- The existing prototype page (`templates/prototype.html`) is served at http://127.0.0.1:8000/ and its
-  build-plan calls now go to Gemini — a drop-in for `prototype_demo.py`.
+- The studio page (`templates/prototype.html`) is served at http://127.0.0.1:8000/ and runs on this backend:
+  - **Draft**: describe the project or attach an RFP / notes (.docx, .pdf, .xlsx, .md, .txt) and Mary (BMad
+    Analyst) writes the BRD in the house template, with confidence, sources and gap questions.
+  - **Edit**: every change request in plain words ("add a must-have FR for card payments", "we expect 800
+    users", "make the scope shorter") is applied by Mary.
+  - **Flowcharts**: Winston (BMad Architect) draws and edits the Annexure 12.1 process flows.
+  - **🤖 BMad agents**: hands the BRD to the full pipeline (brief → PRD → UX → architecture → epics & stories)
+    and shows every document in the chat, with a zip download.
+  - **Build plan**: phases, team, stack, architecture and a clickable prototype, from Gemini.
+
+### BRD chat endpoints (used by the page)
+
+```
+POST /api/brd/draft     multipart: brief?, domain?, file?   -> the BRD (sections, FRs, questions, flows)
+POST /api/brd/revise    {instruction, sections, fr, answers, ...} -> only what changed
+POST /api/brd/flow      {instruction, title?, flow?, context?}   -> a new or edited flowchart
+POST /api/brd/handoff   {name, brd_text, run?, stages?}           -> BMad project + pipeline run
+```
+All model-written HTML is sanitised to a small tag whitelist before it is returned.
 - Key health: `GET /api/llm/status` (keys shown masked, with cooldowns).
 
 ## API

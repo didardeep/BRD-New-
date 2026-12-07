@@ -1,8 +1,14 @@
 /* =====================================================================
-   BRD Studio — AI chat PROTOTYPE
+   BRD Studio — AI chat
    One conversation: describe or attach -> AI drafts the BRD -> every
-   change is requested in plain words. Frontend only: no backend, no LLM.
-   interpret() is the rule-based stand-in for the real AI call.
+   change is requested in plain words. Drafting, edits and flowcharts
+   are done by the FastAPI backend (BMad agents on Gemini):
+     POST /api/brd/draft   Mary (BMad Analyst) drafts the BRD
+     POST /api/brd/revise  Mary applies a change request
+     POST /api/brd/flow    Winston (BMad Architect) draws / edits a flowchart
+     POST /api/brd/handoff BRD -> BMad pipeline (brief, PRD, UX, architecture, epics)
+   interpret() only handles UI commands (help, export, version, flags).
+   MOCK holds the BRD on screen: applyBrd() fills it from the backend.
    ===================================================================== */
 
 
@@ -187,7 +193,47 @@ const MOCK = {
       source: { loc: "§2.1 Current Process & §3.2, pp.3–5", quote: "On receipt, staff check items against the PO; discrepancies are referred to the store manager before posting to SAP." },
     },
   ],
+  flows: [],
+  distribution: [["Head of Retail Operations", "Business sponsor, approval"], ["Supply Chain Manager", "Product owner, review"],
+    ["IT / SAP Team", "Integration review"]],
 };
+
+/* The sample above only backs BRDs saved before the backend drafted them. */
+const SAMPLE_BRD = JSON.parse(JSON.stringify(MOCK));
+const BRD_KEYS = ["projectName", "detectedDomain", "summary", "draftSteps", "stats", "questions", "baseScore", "gapHints",
+  "sections", "flows", "distribution"];
+/* Put a BRD drafted by the backend (or a saved one) behind every MOCK.* reader. */
+function applyBrd(b) {
+  const src = b || SAMPLE_BRD;
+  BRD_KEYS.forEach(k => { if (src[k] !== undefined) MOCK[k] = JSON.parse(JSON.stringify(src[k])); });
+  if (!MOCK.distribution || !MOCK.distribution.length) MOCK.distribution = [["Business sponsor", "Approval"], ["Product owner", "Review"]];
+}
+
+/* ---------------------------------------------------------------------
+   BACKEND
+   --------------------------------------------------------------------- */
+async function apiCall(url, body, method = "POST") {
+  const isForm = body instanceof FormData;
+  let r;
+  try {
+    r = await fetch(url, method === "GET" ? {} : {
+      method, body: isForm ? body : JSON.stringify(body),
+      headers: isForm ? {} : { "Content-Type": "application/json" },
+    });
+  } catch (e) {
+    throw new Error("The backend is not reachable. Is the server running (uvicorn app.main:app --port 8000)?");
+  }
+  let d = null;
+  try { d = await r.json(); } catch (e) { /* not JSON */ }
+  if (!r.ok) {
+    let m = d && (d.detail || d.error);
+    if (Array.isArray(m)) m = m.map(x => x.msg || String(x)).join("; ");
+    if (r.status === 404 && !m) m = "This server has no BRD backend. Open the page from the FastAPI server (port 8000).";
+    throw new Error(m || `Request failed (${r.status})`);
+  }
+  return d;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 /* ---------- Simulated "AI refine": rule-based, no LLM ---------- */
 function tidy(t, period = true) {
@@ -686,9 +732,7 @@ function buildDocHtml(o, mode, imgs) {
       <tbody><tr><td>${ver}</td><td>${date}</td><td>BRD Studio (AI-assisted)</td><td>${o.version === "final" ? "Final version for sign-off" : "Initial draft generated from " + esc(src)}</td></tr></tbody></table>
     <h2>Distribution List</h2>
     <table><thead><tr><th>Role</th><th>Purpose</th></tr></thead><tbody>
-      <tr><td>Head of Retail Operations</td><td>Business sponsor, approval</td></tr>
-      <tr><td>Supply Chain Manager</td><td>Product owner, review</td></tr>
-      <tr><td>IT / SAP Team</td><td>Integration review</td></tr>
+      ${(MOCK.distribution || []).map(([r, p]) => `<tr><td>${esc(r)}</td><td>${esc(p)}</td></tr>`).join("")}
       <tr><td>KPMG engagement team</td><td>Author</td></tr></tbody></table>
     <h2>Contents</h2>${toc}${foot()}</div>`);
 
@@ -848,7 +892,8 @@ function freshState() {
     fr: MOCK.sections.find(s => s.table).rows.map(r => [...r]),
     frNext: 13,             // next FR number; IDs are never reused after a delete
     conf: Object.fromEntries(MOCK.sections.map(s => [s.id, s.conf])),
-    flows: [],              // Annexure 12.1 flowcharts
+    flows: (MOCK.flows || []).map(f => JSON.parse(JSON.stringify(f))),   // Annexure 12.1 flowcharts
+    brd: null,              // the BRD as the backend drafted it (restores MOCK when reopened)
     place: {},              // reuse: section content placed elsewhere as para/table
     upgrades: 0,
     xp: { version: "draft", flows: true, sources: false, highlight: true },  // export options
@@ -890,11 +935,11 @@ function fill(html) {
   const a = state.answers;
   return html
     .replace(/\{\{project\}\}/g, esc(state.projectName))
-    .replace(/\{\{users\}\}/g, esc(MOCK.questions[0].options.includes(a.users) ? a.users + " concurrent users across 40 stores and HQ" : a.users))
+    .replace(/\{\{users\}\}/g, esc(dispAnswer("users")))
     .replace(/\{\{deployment\}\}/g, esc(a.deployment))
     .replace(/\{\{regs\}\}/g, esc(dispAnswer("regs")))
     .replace(/\{\{golive\}\}/g, esc(a.golive))
-    .replace(/\{\{domain\}\}/g, esc(state.domain === "Auto-detect" ? state.detected + " (auto, 94%)" : state.domain));
+    .replace(/\{\{domain\}\}/g, esc(state.domain === "Auto-detect" ? state.detected + " (auto-detected)" : state.domain));
 }
 
 function frTable(rows) {
@@ -961,6 +1006,7 @@ function renderDocBar() {
       <span class="rd-dot H"></span>${n.H} <span class="rd-dot M"></span>${n.M} <span class="rd-dot L"></span>${n.L}
     </div>
     <div class="db-actions">${docButtons()}
+      <button class="btn small" data-doc="bmad" title="Brief, PRD, UX, architecture, epics and stories by the BMad agents">🤖 BMad agents</button>
       <button class="btn small primary" data-doc="${BP.plan ? "buildshow" : "build"}" title="Phases, tech stack, architecture and a clickable prototype">🛠 Build plan</button></div>`;
 }
 
@@ -998,7 +1044,7 @@ function snipsCard(ids) {
 function assumptionsHtml(intro) {
   const open = MOCK.questions.filter(q => !state.confirmed[q.id]).length;
   return (intro
-      ? `<p>The RFP didn't cover ${MOCK.questions.length} points, so I made these assumptions in the draft:</p>`
+      ? `<p>The ${state.file ? "document" : "brief"} didn't settle ${MOCK.questions.length} points, so I made these assumptions in the draft:</p>`
       : `<p>${open ? `${open} of ${MOCK.questions.length} assumptions still need confirming:` : "All assumptions are confirmed:"}</p>`) +
     `<ul class="assume">${MOCK.questions.map(q => `
       <li class="${state.confirmed[q.id] ? "ok" : ""}"><b>${GAP_LABEL[q.id]}:</b> ${esc(dispAnswer(q.id))}
@@ -1018,6 +1064,7 @@ function helpHtml() {
       <li>rename the project or change the domain</li>
       <li>mark the BRD as final, include source references, and download it as Word or PDF</li>
       <li>create a build plan (phases, team, tech stack, architecture, clickable prototype), then ask questions about it or change it</li>
+      <li>run the BMad agents on the BRD: product brief, PRD, UX design, architecture, epics and stories</li>
     </ul>`;
 }
 
@@ -1044,13 +1091,48 @@ function send() {
   if (!text && !att) { ta.focus(); return; }
   addMsg("user", (att ? `<span class="att-chip">📄 ${esc(att)}</span>${text ? "\n" : ""}` : "") + esc(text));
   ta.value = ""; autoGrow();
-  state.attach = null; renderAttach();
-  handle(text, att);
+  const file = att ? ATTACH_FILE : null;
+  state.attach = null; ATTACH_FILE = null; renderAttach();
+  handle(text, att, file);
 }
 
-function handle(text, att) {
+/* The File behind state.attach (state only keeps its name), and the last one drafted from (for "redraft"). */
+let ATTACH_FILE = null, LAST_FILE = null;
+
+/* Show a typing bubble, run the async work(bubble), show any error in the bubble. */
+function aiReply(work, box = "#chat") {
+  const b = addMsg("bot", '<span class="typing" aria-label="AI is working"><i></i><i></i><i></i></span>', false, box);
+  setBusy(true);
+  return Promise.resolve().then(() => work(b))
+    .catch(e => { b.innerHTML = `<p>⚠ ${esc(e.message || String(e))}</p>`; })
+    .finally(() => { setBusy(false); renderDocBar(); scrollDown(); saveSessionSoon(); });
+}
+
+/* Messages the page answers itself: help, small talk, confirmations, showing things, export and version flags.
+   Everything else is a change request for the backend. */
+function isLocalCommand(text) {
+  const t = text.toLowerCase().trim().replace(/\s+/g, " ");
+  if (/^(help|\?|what can you do|how does this work|what can i (say|do|ask))/.test(t)) return true;
+  if (/^(thanks|thank you|thx|ty)\b/.test(t) && t.length < 30) return true;
+  if (/^(hi|hello|hey)\b/.test(t) && t.length < 20) return true;
+  if (/^(looks good|all good|ok(ay)?|confirm(ed)?( all)?|approved?|yes|fine|correct|lgtm|accept( all)?|perfect|go ahead)[.! ]*$/.test(t)) return true;
+  if (/\b(assumptions?|gaps?|open questions?)\b/.test(t) && /\b(show|list|what|which|see|remind)\b/.test(t) && !/\b(add|change|remove|update|set|correct)\b/.test(t)) return true;
+  if (/\b(show|view|see|display|preview)\b/.test(t) && /\b(brd|document|draft|doc|whole|full|everything)\b/.test(t) && !/\b(add|change|remove|delete|rename)\b/.test(t)) return true;
+  if ((/\b(download|export|save|give me|send|get)\b/.test(t) && /\b(word|docx?|pdf|file|document|brd|it)\b/.test(t)) || /^(word|pdf|docx?)$/.test(t)) return true;
+  if (/\bfinal\b/.test(t) && /\b(version|mark|make|set|as|sign-?off)\b/.test(t)) return true;
+  if (/\b(back to draft|mark as draft|draft version|make it (a )?draft)\b/.test(t)) return true;
+  if (/\b(sources?|references?|citations?)\b/.test(t) && /\b(include|add|show|with|remove|hide|without|exclude|cite)\b/.test(t) && t.length < 80) return true;
+  if (/\b(flags?|verify|warnings?|highlights?|confidence markers?)\b/.test(t) && /\b(include|add|show|remove|hide|without|exclude|turn)\b/.test(t) && t.length < 80) return true;
+  return false;
+}
+
+function handle(text, att, file) {
   const t = text.toLowerCase();
   if (/^(start over|new chat|restart|reset)\b/.test(t)) return boot();
+  if (state.drafted && !att && /\bbmad\b|\b(prd|epics?|user stories)\b/.test(t) && /\b(run|start|create|generate|make|hand)\b/.test(t)) {
+    $("#chat").lastElementChild?.remove();     // startBmad posts its own request line
+    return startBmad();
+  }
   // Build plan: create it, ask about it, or change it. Its conversation lives on the
   // Build plan page, so move the question there and answer it there.
   const act = !att && !state.pending && planAction(text);
@@ -1065,19 +1147,38 @@ function handle(text, att) {
     if (!state.drafted && !att && /^(hi|hello|hey|help|\?)\b/.test(t) && t.length < 20) {
       return botReply(500, b => { b.innerHTML = `<p>Hi! Describe your project in a few lines or attach an RFP or meeting notes with 📎, and I'll draft the BRD.</p>`; });
     }
-    if (att) state.file = att;
-    if (text && !/\b(re-?draft|regenerate|re-?generate)\b/.test(t)) state.brief = text;
-    const hint = DOMAIN_HINTS.find(([re]) => re.test(state.brief + " " + (state.file || "")));
-    state.detected = hint ? hint[1] : MOCK.detectedDomain;
-    return startDraft();
+    const redraft = /\b(re-?draft|regenerate|re-?generate)\b/.test(t);
+    if (att) { state.file = att; LAST_FILE = file || null; }
+    else if (!redraft) { state.file = null; LAST_FILE = null; }
+    if (text && !redraft) state.brief = text;
+    else if (att && !text) state.brief = "";
+    return startDraft(att ? file : LAST_FILE);
   }
 
   if (state.pending && state.pending.type === "flow") {
     const p = state.pending;
     state.pending = null;
     if (/^(cancel|never ?mind|skip|stop)\b/.test(t)) return botReply(400, b => { b.innerHTML = "<p>OK, no flowchart added.</p>"; });
-    return botReply(900, b => addFlow(b, p.title, text));
+    return aiReply(b => aiFlow(b, text, p.title, null));
   }
+
+  // Flowcharts: Winston (BMad Architect) draws and edits them.
+  const fi = flowIntent(t);
+  if (fi === "add") {
+    const { title, desc } = parseFlowRequest(text);
+    if (desc && desc.split(/\s+/).length >= 6) return aiReply(b => aiFlow(b, desc, title, null));
+  } else if (fi === "edit") {
+    const all = /\bswim|\blanes?\b/.test(t) && /\b(all|every)\b/.test(t);
+    const targets = all ? state.flows.map((_, i) => i) : [bestFlowFor(t)];
+    return aiReply(async b => {
+      let html = "";
+      for (const i of targets) html += await aiFlow(null, text, null, i);
+      b.innerHTML = html; b.classList.add("wide-bubble");
+    });
+  }
+
+  // Change requests go to the backend; UI commands (and flowchart add/remove prompts) stay local.
+  if (!fi && !isLocalCommand(text)) return aiReply(b => aiRevise(b, text));
 
   botReply(800, b => {
     const out = interpret(text);
@@ -1092,42 +1193,238 @@ function handle(text, att) {
 }
 
 /* ---------------------------------------------------------------------
-   DRAFTING (simulated, ~4 s)
+   DRAFTING: Mary (BMad Analyst) on Gemini, through POST /api/brd/draft
    --------------------------------------------------------------------- */
-function startDraft() {
-  const keep = { file: state.file, brief: state.brief, domain: state.domain, detected: state.detected };
-  state = Object.assign(freshState(), keep);
-  BP.plan = null; BP.over = { provider: null, layers: {} };
-  $(PLAN_BOX).innerHTML = "";          // a new BRD starts a new build plan conversation
-  state.brdId = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);   // id in the BRD library
+const DRAFT_STAGES = [
+  ["Reader", "reading the source"],
+  ["Analyst agent", "extracting problem, objectives, users, systems"],
+  ["Requirements agent", "writing scope, functional requirements, NFRs"],
+  ["Architect agent", "mapping integrations and process flows"],
+  ["Checklist agent", "validating sections against the house template"],
+  ["Gap finder", "generating gap questions"],
+];
+async function startDraft(file) {
+  const keep = { file: state.file, brief: state.brief, domain: state.domain };
+  const prev = state;                  // restored if drafting fails, so a failed redraft loses nothing
+  state = Object.assign(freshState(), keep, { drafted: false });
+  state.brdId = uid();                 // id in the BRD library
   renderDocBar();
   const src = state.file || "your brief";
-  const b = addMsg("bot", `<p class="draft-head">Drafting a KPMG-format BRD from <b>${esc(src)}</b>…</p>
+  const b = addMsg("bot", `<p class="draft-head">Mary (BMad Analyst) is drafting a KPMG-format BRD from <b>${esc(src)}</b>…</p>
     <div class="ai-bar"><div class="ai-bar-fill"></div></div><ul class="ai-log"></ul>`, true);
   setBusy(true);
   const log = b.querySelector(".ai-log"), bar = b.querySelector(".ai-bar-fill");
-  const n = MOCK.draftSteps.length, STEP = 580;
   const line = (s, st) => `<li class="${st}"><span class="log-ic">${st === "done" ? "✓" : ""}</span>
-    <span><span class="log-agent">${esc(s.agent)}:</span> ${esc(s.text)}${st === "done" ? `<span class="log-detail">${fill(esc(s.detail))}</span>` : ""}</span></li>`;
-  MOCK.draftSteps.forEach((s, i) => {
-    later(() => { log.insertAdjacentHTML("beforeend", line(s, "running")); bar.style.width = Math.round((i + .5) / n * 100) + "%"; scrollDown(); }, i * STEP);
-    later(() => {
-      log.children[i].outerHTML = line(s, "done");
-      bar.style.width = Math.round((i + 1) / n * 100) + "%";
-      if (i === n - 1) {
-        state.drafted = true;
-        b.querySelector(".draft-head").innerHTML = `✨ Draft complete from <b>${esc(src)}</b>: ${MOCK.stats.autoFilled} fields filled.`;
-        renderDocBar();
-        later(() => {
-          setBusy(false);
-          addMsg("bot", assumptionsHtml(true) + docCardHtml() +
-            `<div class="bp-next"><b>Next step:</b> plan how to build it: phases, what's needed, tech stack, architecture and a clickable prototype.
-              <button class="btn small primary" data-doc="build">🛠 Create build plan</button></div>`, true);
-          saveBrdSnapshot();
-          if (BP.afterDraft) { BP.afterDraft = false; later(startBuildPlan, 700); }   // started from the Build plan page
-        }, 350);
-      }
-    }, i * STEP + STEP - 80);
+    <span><span class="log-agent">${esc(s.agent)}:</span> ${esc(s.text)}${st === "done" && s.detail ? `<span class="log-detail">${fill(esc(s.detail))}</span>` : ""}</span></li>`;
+  // The stages run inside one model call: show them advancing while it works, then the real results.
+  let i = 0, timer = null;
+  const tick = () => {
+    if (i > 0) log.children[i - 1].outerHTML = line({ agent: DRAFT_STAGES[i - 1][0], text: DRAFT_STAGES[i - 1][1] }, "done");
+    log.insertAdjacentHTML("beforeend", line({ agent: DRAFT_STAGES[i][0], text: DRAFT_STAGES[i][1] }, "running"));
+    bar.style.width = Math.round((i + .5) / (DRAFT_STAGES.length + 1) * 100) + "%";
+    i++; scrollDown();
+    if (i < DRAFT_STAGES.length) timer = setTimeout(tick, 2200);
+  };
+  tick();
+
+  const fd = new FormData();
+  fd.append("brief", state.brief || "");
+  fd.append("domain", state.domain || "");
+  if (file) fd.append("file", file);
+  let brd;
+  try {
+    brd = await apiCall("/api/brd/draft", fd);
+  } catch (e) {
+    clearTimeout(timer);
+    setBusy(false);
+    bar.style.width = "0";
+    b.querySelector(".draft-head").innerHTML = `⚠ I couldn't draft the BRD: ${esc(e.message)}`;
+    if (state.file && !file) b.insertAdjacentHTML("beforeend", "<p>Attach the file again with 📎 so I can read it.</p>");
+    if (prev.drafted) { state = prev; b.insertAdjacentHTML("beforeend", "<p>Your previous draft is unchanged.</p>"); }
+    renderDocBar();
+    return;
+  }
+  clearTimeout(timer);
+  BP.plan = null; BP.over = { provider: null, layers: {} };
+  $(PLAN_BOX).innerHTML = "";          // a new BRD starts a new build plan conversation
+
+  applyBrd(brd);
+  const keep2 = { file: state.file, brief: state.brief, domain: state.domain, brdId: state.brdId };
+  state = Object.assign(freshState(), keep2, { brd, detected: brd.detectedDomain });
+  log.innerHTML = MOCK.draftSteps.map(s => line(s, "done")).join("");
+  bar.style.width = "100%";
+  state.drafted = true;
+  b.querySelector(".draft-head").innerHTML = `✨ Draft complete from <b>${esc(src)}</b>: ${MOCK.stats.autoFilled} fields filled
+    <span class="log-detail">by Mary (BMad Analyst) · ${esc(brd.model || "Gemini")}</span>`;
+  renderDocBar();
+  setBusy(false);
+  addMsg("bot", assumptionsHtml(true) + docCardHtml() +
+    `<div class="bp-next"><b>Next step:</b> plan how to build it, or hand the BRD to the BMad agents
+      (brief → PRD → UX → architecture → epics &amp; stories).
+      <button class="btn small primary" data-doc="build">🛠 Create build plan</button>
+      <button class="btn small" data-doc="bmad">🤖 Run BMad agents</button></div>`, true);
+  saveBrdSnapshot();
+  saveSessionSoon();
+  if (BP.afterDraft) { BP.afterDraft = false; later(startBuildPlan, 700); }   // started from the Build plan page
+}
+
+/* ---------------------------------------------------------------------
+   EDITS: Mary applies plain-language change requests (POST /api/brd/revise)
+   --------------------------------------------------------------------- */
+function setDomain(v) {
+  const hit = DOMAINS.slice(1).find(d => d.toLowerCase() === v.toLowerCase());
+  state.domain = hit || v;
+  const sel = $("#domain");
+  if (![...sel.options].some(o => o.value === state.domain)) sel.insertAdjacentHTML("beforeend", `<option>${esc(state.domain)}</option>`);
+  sel.value = state.domain;
+}
+async function aiRevise(b, text) {
+  const secs = MOCK.sections.filter(s => !s.flow && !s.table).map(s => ({ id: s.id, no: s.no, name: s.name, html: rawHtml(s) }));
+  const out = await apiCall("/api/brd/revise", {
+    instruction: text, projectName: state.projectName, domain: domainName(), sections: secs, fr: state.fr,
+    answers: state.answers, questions: MOCK.questions.map(q => ({ id: q.id, text: q.text })),
+  });
+  const touched = new Set();
+  Object.entries(out.sections || {}).forEach(([id, html]) => {
+    if (MOCK.sections.some(s => s.id === id)) { state.content[id] = html; upConf(id); touched.add(id); }
+  });
+  if (out.fr) { state.fr = out.fr; delete state.content.fr; upConf("fr"); touched.add("fr"); }
+  let gap = false;
+  Object.entries(out.answers || {}).forEach(([id, v]) => {
+    if (!(id in GAP_LABEL)) return;
+    state.answers[id] = v; state.confirmed[id] = true; upConf(GAP_SECTION[id]); gap = true;
+    MOCK.sections.filter(x => !x.flow && rawHtml(x).includes(`{{${id}}}`)).forEach(x => touched.add(x.id));
+  });
+  if (out.projectName) { state.projectName = out.projectName; touched.add("exec"); }
+  if (out.domain) setDomain(out.domain);
+
+  const changed = touched.size || gap || out.projectName || out.domain;
+  let html = out.reply ? `<p>${esc(out.reply)}</p>` : `<p>${changed ? "Done." : "Nothing changed."}</p>`;
+  if (out.changes && out.changes.length) html += `<ul class="changes">${out.changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>`;
+  if (touched.size) html += snipsCard([...touched]);
+  if (gap && MOCK.questions.every(q => state.confirmed[q.id])) html += `<p>All assumptions are now confirmed.</p>`;
+  if (BP.plan && changed) html += `<p class="bp-src">The build plan was made from the earlier BRD. Say “update the build plan” to refresh it.</p>`;
+  b.innerHTML = html;
+  if (touched.size) b.classList.add("wide-bubble");
+  saveBrdSnapshot();
+}
+
+/* Flowcharts: Winston (BMad Architect) draws a new one (idx null) or changes state.flows[idx].
+   With b, writes the result into the bubble; always returns the result HTML. */
+async function aiFlow(b, text, title, idx) {
+  const f0 = idx == null ? null : state.flows[idx];
+  const ctx = typeof brdText === "function" && state.drafted ? brdText().slice(0, 20000) : "";
+  const out = await apiCall("/api/brd/flow", {
+    instruction: text, title: title || null, context: ctx,
+    flow: f0 ? { title: f0.title, swim: f0.swim, steps: f0.steps } : null,
+  });
+  const f = { title: out.title, swim: out.swim, open: false, steps: out.steps };
+  let html;
+  if (f0) {
+    state.flows[idx] = f;
+    html = `<p><b>${esc(f.title)}</b> updated:</p>` +
+      (out.changes && out.changes.length ? `<ul class="changes">${out.changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : "") +
+      `<div class="fc-svg">${flowSvg(f, "e" + Date.now() + idx)}</div>`;
+  } else {
+    state.flows.push(f);
+    upConf("flows");
+    html = flowAddedHtml(f);
+  }
+  if (b) { b.innerHTML = html; b.classList.add("wide-bubble"); }
+  saveBrdSnapshot();
+  return html;
+}
+
+/* ---------------------------------------------------------------------
+   BMAD AGENTS: the BRD becomes a BMad project; the pipeline runs on Gemini
+   --------------------------------------------------------------------- */
+const BMAD_STAGES = {
+  brief: ["📊", "Mary", "Analyst", "Product brief"], prd: ["📋", "John", "Product Manager", "PRD"],
+  ux: ["🎨", "Sally", "UX Designer", "UX design"], architecture: ["🏗️", "Winston", "Architect", "Architecture"],
+  epics: ["🎯", "Sofia", "Product Owner", "Epics & stories"],
+};
+const RUN_ICON = { done: "✓", running: "", failed: "✕", blocked: "!", skipped: "–", pending: "" };
+function bmadRunHtml(run, pid) {
+  const rows = run.stages.map(st => {
+    const [ic, who, role, what] = BMAD_STAGES[st] || ["•", st, "", st];
+    const s = run.stage_status[st] || "pending";
+    const cls = s === "done" ? "done" : s === "running" ? "running" : "";
+    return `<li class="${cls}"><span class="log-ic">${RUN_ICON[s] || ""}</span><span><span class="log-agent">${ic} ${esc(who)} (${esc(role)}):</span>
+      ${esc(what)} <span class="log-detail">${esc(s)}</span></span></li>`;
+  }).join("");
+  const done = run.stages.filter(st => run.stage_status[st] === "done").length;
+  const live = ["queued", "running"].includes(run.status);
+  return `<p class="draft-head">${live ? "🤖 The BMad agents are working on" : run.status === "completed" ? "✨ The BMad agents finished" : "⚠ The BMad run stopped on"}
+      <b>${esc(state.projectName)}</b> (${done}/${run.stages.length})</p>
+    <div class="ai-bar"><div class="ai-bar-fill" style="width:${Math.round(done / run.stages.length * 100)}%"></div></div>
+    <ul class="ai-log">${rows}</ul>${run.error ? `<p>⚠ ${esc(run.error)}</p>` : ""}`;
+}
+/* Small, safe markdown -> HTML for the agents' documents (everything is escaped first). */
+function mdHtml(md) {
+  const inline = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = [];
+  let list = null, table = null;
+  const flush = () => {
+    if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; }
+    if (table) { out.push(`<table class="builder">${table.join("")}</table>`); table = null; }
+  };
+  String(md || "").split(/\r?\n/).forEach(l => {
+    let m;
+    if ((m = l.match(/^\s*\|(.+)\|\s*$/))) {
+      if (/^[\s|:-]+$/.test(m[1])) return;
+      if (list) flush();
+      const cells = m[1].split("|").map(c => c.trim());
+      (table = table || []).push(`<tr>${cells.map(c => `<td>${inline(c)}</td>`).join("")}</tr>`);
+      return;
+    }
+    if ((m = l.match(/^\s*(?:[-*+]|\d+[.)])\s+(.*)$/))) { if (table) flush(); (list = list || []).push(`<li>${inline(m[1])}</li>`); return; }
+    flush();
+    if ((m = l.match(/^(#{1,6})\s+(.*)$/))) out.push(`<h4>${inline(m[2])}</h4>`);
+    else if (l.trim()) out.push(`<p>${inline(l)}</p>`);
+  });
+  flush();
+  return out.join("");
+}
+function bmadArtifactsHtml(arts, pid) {
+  const order = Object.keys(BMAD_STAGES);
+  arts = arts.filter(a => order.includes(a.stage)).sort((a, b) => order.indexOf(a.stage) - order.indexOf(b.stage));
+  if (!arts.length) return "";
+  return `<div class="bmad-docs">` + arts.map(a => {
+    const [ic, who, , what] = BMAD_STAGES[a.stage];
+    return Object.entries(a.documents).map(([fname, body]) => `<details class="bmad-doc">
+        <summary>${ic} <b>${esc(what)}</b> · ${esc(fname)} <span class="log-detail">by ${esc(who)} · v${a.version} · ${esc(a.status)}</span></summary>
+        <div class="bmad-body">${mdHtml(body)}
+          ${a.open_questions && a.open_questions.length ? `<h4>Open questions</h4><ul>${a.open_questions.map(q => `<li>${esc(q)}</li>`).join("")}</ul>` : ""}</div>
+      </details>`).join("");
+  }).join("") + `</div>
+    <p><a class="btn small primary" href="/api/projects/${encodeURIComponent(pid)}/export">⬇ Download all (zip)</a>
+      <a class="btn small" href="/docs" target="_blank" rel="noopener">API: chat with an agent, implement a story</a></p>`;
+}
+async function pollBmadRun(b, pid, rid) {
+  let run = null, fails = 0;
+  for (;;) {
+    try { run = await apiCall(`/api/runs/${encodeURIComponent(rid)}`, null, "GET"); fails = 0; }
+    catch (e) { if (++fails > 5) { b.insertAdjacentHTML("beforeend", `<p>⚠ Lost track of the run: ${esc(e.message)}</p>`); return; } }
+    if (run) b.innerHTML = bmadRunHtml(run, pid);
+    if (run && !["queued", "running"].includes(run.status)) break;
+    await sleep(3000);
+  }
+  try {
+    const arts = await apiCall(`/api/projects/${encodeURIComponent(pid)}/artifacts`, null, "GET");
+    b.insertAdjacentHTML("beforeend", bmadArtifactsHtml(arts, pid));
+  } catch (e) { b.insertAdjacentHTML("beforeend", `<p>⚠ ${esc(e.message)}</p>`); }
+  scrollDown(); saveSessionSoon();
+}
+function startBmad() {
+  if (!state.drafted || state.busy) return;
+  showView("chat");
+  addMsg("user", "Run the BMad agents on this BRD.");
+  aiReply(async b => {
+    const out = await apiCall("/api/brd/handoff", { name: state.projectName, brd_text: brdText() });
+    state.bmad = { project: out.project_id, run: out.run && out.run.id };
+    b.classList.add("wide-bubble");
+    b.innerHTML = bmadRunHtml({ ...out.run, stage_status: Object.fromEntries(out.run.stages.map(s => [s, "pending"])), error: null }, out.project_id);
+    pollBmadRun(b, out.project_id, out.run.id);   // runs on in the background; the chat stays usable
   });
 }
 
@@ -1870,6 +2167,7 @@ function continueSession(h) {
   boot();
   SESSION = { id: h.id, ts: h.ts };
   if (d) {
+    applyBrd(d.state.brd);
     state = Object.assign(freshState(), d.state, { drafted: true });
     const sel = $("#domain");
     if (![...sel.options].some(o => o.value === state.domain)) sel.insertAdjacentHTML("beforeend", `<option>${esc(state.domain)}</option>`);
@@ -1918,7 +2216,7 @@ function onHistoryClick(e) {
 const BRD_KEY = "brdstudio.proto.brds";
 const BRD_MAX = 15;
 const SNAP_FIELDS = ["brdId", "file", "brief", "domain", "detected", "projectName", "answers", "confirmed", "content",
-  "expanded", "fr", "frNext", "conf", "flows", "place", "upgrades", "xp"];
+  "expanded", "fr", "frNext", "conf", "flows", "place", "upgrades", "xp", "brd", "bmad"];
 /* Save (or update) the current BRD in the library. Called after drafting and after each change. */
 function saveBrdSnapshot() {
   if (!state.drafted || !state.brdId) return;
@@ -1949,6 +2247,7 @@ function reopenBrd(id, withPlan) {
   const d = loadList(BRD_KEY).find(x => x.id === id);
   if (!d) return renderBrdLibrary();
   boot();
+  applyBrd(d.state.brd);
   state = Object.assign(freshState(), d.state, { drafted: true });
   const sel = $("#domain");
   if (![...sel.options].some(o => o.value === state.domain)) sel.insertAdjacentHTML("beforeend", `<option>${esc(state.domain)}</option>`);
@@ -1960,11 +2259,11 @@ function reopenBrd(id, withPlan) {
   else showView("chat");
 }
 /* Start a fresh BRD from a brief or a file, then build its plan once the draft is done. */
-function draftThenPlan(text, fileName) {
+function draftThenPlan(text, fileName, file) {
   showView("chat");
   boot();
   BP.afterDraft = true;
-  if (fileName) { state.attach = fileName; renderAttach(); }
+  if (fileName) { state.attach = fileName; ATTACH_FILE = file || null; renderAttach(); }
   $("#msg").value = text || ""; autoGrow();
   send();
 }
@@ -1994,7 +2293,7 @@ function boot() {
   $("#domain").innerHTML = DOMAINS.map(d => `<option>${esc(d)}</option>`).join("");
   renderDocBar();
   addMsg("bot", `<p>Hi, I'm the BRD Studio assistant.</p>
-    <p>Describe your project in a few lines, or attach an RFP or meeting notes with 📎. I'll draft a complete KPMG-format BRD, then you can tell me in your own words anything you want changed.</p>`);
+    <p>Describe your project in a few lines, or attach an RFP or meeting notes with 📎 (Word, PDF, Excel or text). I'll draft a complete KPMG-format BRD, then you can tell me in your own words anything you want changed.</p>`);
   $("#msg").focus();
 }
 
@@ -2037,15 +2336,15 @@ function wire() {
   $("#plan-file").addEventListener("change", e => {
     const f = e.target.files && e.target.files[0];
     e.target.value = "";
-    if (f) draftThenPlan("Create the BRD from this document, then the build plan.", f.name);
+    if (f) draftThenPlan("", f.name, f);
   });
   updateHistCount();
   $("#domain").addEventListener("change", e => { state.domain = e.target.value; renderDocBar(); });
 
   const fi = $("#file-input");
   $("#attach").addEventListener("click", () => fi.click());
-  fi.addEventListener("change", () => {               // name only; the file is never read
-    if (fi.files && fi.files[0]) { state.attach = fi.files[0].name; renderAttach(); ta.focus(); }
+  fi.addEventListener("change", () => {               // sent to the backend with the next message
+    if (fi.files && fi.files[0]) { state.attach = fi.files[0].name; ATTACH_FILE = fi.files[0]; renderAttach(); ta.focus(); }
     fi.value = "";
   });
   const dz = $("#drop-zone");
@@ -2054,19 +2353,28 @@ function wire() {
   dz.addEventListener("drop", e => {
     e.preventDefault(); dz.classList.remove("drag");
     const f = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (f) { state.attach = f.name; renderAttach(); }
+    if (f) { state.attach = f.name; ATTACH_FILE = f; renderAttach(); }
   });
 
+  // Dictation: the browser's own speech recognition (Chrome / Edge), typed into the message box.
+  let rec = null;
   $("#dictate").addEventListener("click", function () {
-    if (this.classList.contains("recording") || state.busy) return;
-    if (state.drafted) { showToast("Voice input is not connected in this prototype."); return; }
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { showToast("Voice input needs Chrome or Edge."); return; }
+    if (rec) { rec.stop(); return; }
+    if (state.busy) return;
+    rec = new SR();
+    rec.lang = navigator.language || "en-US";
+    rec.continuous = true; rec.interimResults = true;
+    const base = ta.value ? ta.value.replace(/\s*$/, " ") : "";
+    rec.onresult = e => {
+      ta.value = base + [...e.results].map(r => r[0].transcript).join(" ").replace(/\s+/g, " ").trim();
+      autoGrow();
+    };
+    rec.onerror = e => showToast(e.error === "not-allowed" ? "Allow microphone access to dictate." : "Voice input error: " + e.error);
+    rec.onend = () => { this.classList.remove("recording"); rec = null; ta.focus(); };
     this.classList.add("recording");
-    const words = MOCK.dictation.split(" ");
-    ta.value = "";
-    words.forEach((w, i) => later(() => {
-      ta.value += (i ? " " : "") + w; autoGrow();
-      if (i === words.length - 1) this.classList.remove("recording");
-    }, 300 + i * 55));
+    rec.start();
   });
 
   document.addEventListener("click", e => {
@@ -2087,6 +2395,7 @@ function wire() {
     const snap = cardId && BP.cards[cardId];
     if (b.dataset.doc === "open") openPreview();
     else if (b.dataset.doc === "build") startBuildPlan();
+    else if (b.dataset.doc === "bmad") startBmad();
     else if (b.dataset.doc === "buildshow") showView("plan");
     else if (b.dataset.doc === "buildopen") openBuildPlan(snap || BP.plan);
     else if (b.dataset.doc === "buildword") exportBuildPlan(snap || BP.plan);

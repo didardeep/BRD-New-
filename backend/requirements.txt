@@ -10,3 +10,7 @@ PyYAML==6.0.2
 
 # tests
 pytest==8.3.3
+
+# BRD writer: read RFPs in PDF / Excel
+pypdf>=4.0
+openpyxl>=3.1

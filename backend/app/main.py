@@ -15,10 +15,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .bmad.pipeline import PipelineService, StageInputMissing
+from .brd_writer import BrdWriter
 from .config import Settings, get_settings
 from .db import Database
 from .llm import GeminiClient, LLMError, LLMUnavailable
-from .routers import api, buildplan, templates
+from .routers import api, brd, buildplan, templates
 
 log = logging.getLogger("bmad")
 
@@ -39,6 +40,7 @@ def create_app(settings: Settings | None = None, llm=None) -> FastAPI:
         if not getattr(app.state.llm, "configured", True):
             log.warning("GEMINI_API_KEYS is empty: agent endpoints will answer 503 until keys are set")
         app.state.pipeline = PipelineService(app.state.db, app.state.llm)
+        app.state.brd_writer = BrdWriter(app.state.llm)
         yield
         await app.state.pipeline.shutdown()
         app.state.db.engine.dispose()
@@ -68,6 +70,7 @@ def create_app(settings: Settings | None = None, llm=None) -> FastAPI:
         return {"status": "ok"}
 
     app.include_router(api.router)
+    app.include_router(brd.router)
     app.include_router(buildplan.router)
     app.include_router(templates.router)
 
